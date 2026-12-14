@@ -14,12 +14,15 @@ local function skipCutscene()
 
     removeCutscenes()
 
+    local stopped = 0
     for _, obj in ipairs(FindAllOf("LevelSequencePlayer") or {}) do
-        if obj:IsValid() then
-            print("--- player ---", obj:GetFullName(), obj:GetFrameDuration(), obj:IsPlaying() )
+        if obj:IsValid() and obj:IsPlaying() then
+            print("--- player ---", obj:GetFullName())
             obj:Stop()
+            stopped = stopped + 1
         end
     end
+    SupraNotify(stopped > 0 and string.format("Skipped %d cutscene(s)", stopped) or "No cutscene playing", 1.5)
 
     for _, obj in ipairs(FindAllOf("SupraCutScene_C") or {}) do
         if obj:IsValid() then
@@ -31,8 +34,7 @@ local function skipCutscene()
     local obj = FindFirstOf("SupraCutSceneManager")
     if obj and obj:IsValid() then
         print("--- cutscene manager---", obj:GetFullName())
-        local param = {}
-        obj:EndCutscene(param); -- that doesn't seem to work
+        pcall(function() obj:EndCutscene({}) end) -- that doesn't seem to work
     end
 
 end

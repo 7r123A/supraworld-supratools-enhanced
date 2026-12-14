@@ -12,6 +12,7 @@ local selection=1
 local tab="search"
 local widget,canvas,panel,menuText
 local markers={}
+local shownMarkers=0 -- labels currently visible (markers[1..shownMarkers])
 local targets={}
 local ticks=0
 local queued=false
@@ -58,6 +59,7 @@ end
 local function ensureWidget()
     if valid(widget) then return end
     markers={}
+    shownMarkers=0
     widget=make("UserWidget",UEHelpers.GetGameInstance(),"SupraSearchWidget")
     widget.WidgetTree=make("WidgetTree",widget,"SupraSearchTree")
     canvas=make("CanvasPanel",widget.WidgetTree,"SupraSearchCanvas")
@@ -75,142 +77,186 @@ local function ensureWidget()
     widget:AddToViewport(110)
     widget:SetVisibility(VISIBLE)
 end
+local helpLines={
+    "F (map open) .......... fast travel to cursor",
+    "Middle mouse .......... free camera (LMB teleports there)",
+    "Alt+N ................. fly mode (WASD, Space/Ctrl, Shift)",
+    "Alt+E ................. use the object you look at",
+    "Alt+G ................. grab object",
+    "Alt+P ................. collect everything loaded (!)",
+    "Alt+I ................. skip cutscene",
+    "Alt+F ................. refill suit",
+    "Alt+M ................. minimap",
+    "  Ctrl+Alt+M position, Ctrl+M round edge",
+    "  Shift+M map image, Ctrl+Shift+M zoom",
+    "Alt+O ................. collectible stats",
+    "Alt+K ................. damage protection",
+    "Alt+B ................. 3D beacons",
+    "Alt+U ................. remove early-access walls",
+    "Alt+C/X/V/Z ........... copy/cut/paste/undo objects",
+    "Ctrl+Alt+R ............ rotate object",
+}
 local function menu()
     if not valid(panel) then return end
-    local lines={"SUPRATOOLS", "Alt+H закрыть  •  Alt+← сменить вкладку", ""}
+    local lines={"SUPRATOOLS  " .. tostring(supraToolsVersion or ""), "Alt+H close   Alt+Left switch tab", ""}
     if tab=="general" then
-        lines[#lines+1]="[Управление]    Поиск"
-        lines[#lines+1]="F — быстрое перемещение"
-        lines[#lines+1]="Средняя кнопка мыши — полёт камерой"
-        lines[#lines+1]="Левая кнопка в полёте — телепорт"
-        lines[#lines+1]="Alt+E — удалённое управление"
-        lines[#lines+1]="Alt+P — собрать предметы"
-        lines[#lines+1]="Alt+I — экипировать всё"
-        lines[#lines+1]="Alt+F — заполнить костюм"
-        lines[#lines+1]="Alt+Z/X/C/V — редактирование"
-        lines[#lines+1]="Alt+M — миникарта"
-        lines[#lines+1]="Alt+O — статистика"
-        lines[#lines+1]="Alt+K — защита от урона"
-        lines[#lines+1]="Alt+B — 3D-маяки"
+        lines[#lines+1]="[Keys]    Search"
         lines[#lines+1]=""
-        lines[#lines+1]="Основа: SupraTools 1.0.3, Joric"
+        for _,line in ipairs(helpLines) do lines[#lines+1]=line end
+        lines[#lines+1]=""
+        lines[#lines+1]="Damage protection: " .. (SupraProtectionEnabled and SupraProtectionEnabled() and "ON" or "OFF")
+        lines[#lines+1]="Based on SupraTools 1.0.3 by Joric"
         local value=table.concat(lines,"\n")
         if value~=lastMenuText then menuText:SetText(text(value));lastMenuText=value end
         panel:SetVisibility(menuOpen and VISIBLE or HIDDEN)
         return
     end
-    lines[#lines+1]="Управление    [Поиск]"
+    lines[#lines+1]="Keys    [Search]"
+    lines[#lines+1]=""
     local rows={}
     for _,category in ipairs(rules.categories) do
-        rows[#rows+1]=(rules.enabled[category.id] and "[✓] " or "[ ] ") .. category.label .. "  (" .. (counts[category.id] or 0) .. ")"
+        rows[#rows+1]=(rules.enabled[category.id] and "[x] " or "[ ] ") .. category.label .. "  (" .. (counts[category.id] or 0) .. ")"
     end
-    rows[#rows+1]="Лучи: " .. (beamsOn and "ВКЛ" or "ВЫКЛ")
-    rows[#rows+1]="Радиус: " .. math.floor(radius/100) .. " м"
-    rows[#rows+1]="Максимум лучей: " .. limit
-    for i,row in ipairs(rows) do lines[#lines+1]=(i==selection and "▶ " or "  ") .. row end
+    rows[#rows+1]="Beacons: " .. (beamsOn and "ON" or "OFF")
+    rows[#rows+1]="Radius: " .. math.floor(radius/100) .. " m"
+    rows[#rows+1]="Max beacons: " .. limit
+    for i,row in ipairs(rows) do lines[#lines+1]=(i==selection and "> " or "  ") .. row end
     lines[#lines+1]=""
-    lines[#lines+1]="Alt+↑/↓ — выбрать   Alt+→ — изменить"
-    lines[#lines+1]="Alt+B — лучи   Alt+M — миникарта"
-    lines[#lines+1]="Только несобранные вещи в загруженном районе"
+    lines[#lines+1]="Alt+Up/Down select   Alt+Right change"
+    lines[#lines+1]="Alt+B beacons   Alt+M minimap"
+    lines[#lines+1]="Counts = not yet collected, in the loaded area"
     local value=table.concat(lines,"\n")
     if value~=lastMenuText then menuText:SetText(text(value));lastMenuText=value end
     panel:SetVisibility(menuOpen and VISIBLE or HIDDEN)
 end
+-- Non-blocking: results come from the incremental scanner in SearchRules.
+local lastStamp
+local candidates={}
+local candidatesDirty=true
 local function scan()
-    targets=rules.gather(true)
+    rules.demand()
+    local result,stamp=rules.targets()
+    if stamp==lastStamp then return end
+    lastStamp=stamp
+    targets=result
     counts={}
     for _,target in ipairs(targets) do
         local key=target.category.id
         counts[key]=(counts[key] or 0)+1
     end
+    diagnostics.scanMs=rules.scanStats()
+    candidatesDirty=true
 end
 local function marker(index)
     if markers[index] then return markers[index] end
-    local beam=make("Border",canvas,"SearchBeam" .. index)
-    beam:SetPadding({Left=0,Top=0,Right=0,Bottom=0})
-    local beamSlot=canvas:AddChildToCanvas(beam)
-    beamSlot:SetZOrder(1)
-    beam:SetRenderTransformPivot({X=0.5,Y=1})
     local label=makeText(canvas,"SearchLabel" .. index,15)
     local labelSlot=canvas:AddChildToCanvas(label)
     labelSlot:SetAutoSize(true)
     labelSlot:SetZOrder(2)
-    markers[index]={beam=beam,label=label}
+    label:SetVisibility(HIDDEN)
+    markers[index]={label=label,shown=false}
     return markers[index]
 end
-local function hideMarkers()
-    for _,item in ipairs(markers) do
-        if valid(item.beam) then item.beam:SetVisibility(HIDDEN) end
-        if valid(item.label) then item.label:SetVisibility(HIDDEN) end
+local function hideMarkers(from)
+    for i=from or 1,shownMarkers do
+        local item=markers[i]
+        if item and valid(item.label) then item.label:SetVisibility(HIDDEN) end
+        if item then item.shown=false end
     end
+    shownMarkers=math.min(shownMarkers,(from or 1)-1)
 end
+local lastCandidateCamera,lastCandidateTime=nil,0
+local function refreshCandidates(camera)
+    local now=os.clock()
+    local moved=not lastCandidateCamera
+        or (camera.X-lastCandidateCamera.X)^2+(camera.Y-lastCandidateCamera.Y)^2+(camera.Z-lastCandidateCamera.Z)^2>100*100
+    if not candidatesDirty and not moved and now-lastCandidateTime<0.5 then return end
+    candidatesDirty=false
+    lastCandidateCamera,lastCandidateTime=camera,now
+    candidates={}
+    local nearest
+    for _,target in ipairs(targets) do
+        local loc=target.loc
+        local dx,dy,dz=loc.X-camera.X,loc.Y-camera.Y,loc.Z-camera.Z
+        local dist=math.sqrt(dx*dx+dy*dy+dz*dz)
+        nearest=nearest and math.min(nearest,dist) or dist
+        if dist<=radius and rules.enabled[target.category.id] and not rules.wasPicked(target.name) then
+            candidates[#candidates+1]={target=target,loc=loc,dist=dist}
+        end
+    end
+    table.sort(candidates,function(a,b) return a.dist<b.dist end)
+    worldBeacons.update(candidates,limit)
+    diagnostics.candidates=#candidates
+    diagnostics.nearest=nearest
+end
+local layout
 local function update()
     if not menuOpen and not beamsOn then
-        if valid(widget) then widget:SetVisibility(HIDDEN) end
+        if valid(widget) and widget:GetVisibility()~=HIDDEN then widget:SetVisibility(HIDDEN) end
         worldBeacons.clear()
+        lastCandidateCamera=nil
         return
     end
     local pc=getCameraController and getCameraController() or UEHelpers.GetPlayerController()
     if not valid(pc) or not valid(pc.PlayerCameraManager) then return end
     ensureWidget()
     if not widget:IsInViewport() then widget:AddToViewport(110) end
-    widget:SetVisibility(VISIBLE)
-    local nowSearchTime=os.clock()
+    if widget:GetVisibility()~=VISIBLE then widget:SetVisibility(VISIBLE) end
     ticks=ticks+1
-    if not diagnostics.lastScan or nowSearchTime-diagnostics.lastScan>=2 then scan();diagnostics.lastScan=nowSearchTime end
+    scan()
     menu()
-    hideMarkers()
-    if not beamsOn then worldBeacons.clear();return end
-    local nativeCamera=pc.PlayerCameraManager:GetCameraLocation()
+    if not beamsOn then
+        hideMarkers()
+        worldBeacons.clear()
+        lastCandidateCamera=nil
+        return
+    end
+    local cam=pc.PlayerCameraManager
+    local nativeCamera=cam:GetCameraLocation()
     local camera={X=nativeCamera.X,Y=nativeCamera.Y,Z=nativeCamera.Z}
-    local candidates={}
-    for _,target in ipairs(targets) do
-        if rules.enabled[target.category.id] and not rules.wasPicked(target.name) then
-            local loc=target.loc
-            local dx,dy,dz=loc.X-camera.X,loc.Y-camera.Y,loc.Z-camera.Z
-            local dist=math.sqrt(dx*dx+dy*dy+dz*dz)
-            if dist<=radius then candidates[#candidates+1]={target=target,loc=loc,dist=dist} end
-        end
-    end
-    table.sort(candidates,function(a,b) return a.dist<b.dist end)
-    worldBeacons.update(candidates,limit)
-    diagnostics.candidates=#candidates
+    refreshCandidates(camera)
     diagnostics.camera=camera
-    local nearest
-    for _,target in ipairs(targets) do
-        local loc=target.loc
-        local d=math.sqrt((loc.X-camera.X)^2+(loc.Y-camera.Y)^2+(loc.Z-camera.Z)^2)
-        nearest=not nearest and d or math.min(nearest,d)
-    end
-    diagnostics.nearest=nearest
-    local layout=StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary")
+
+    if not valid(layout) then layout=StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary") end
     local nativeViewport=layout:GetViewportSize(pc)
     local viewport={X=nativeViewport.X,Y=nativeViewport.Y}
     local scale=layout:GetViewportScale(pc)
-    local nativeRotation=pc.PlayerCameraManager:GetCameraRotation()
+    local nativeRotation=cam:GetCameraRotation()
     local rotation={Yaw=nativeRotation.Yaw,Pitch=nativeRotation.Pitch,Roll=nativeRotation.Roll}
-    local fov=pc.PlayerCameraManager:GetFOVAngle()
+    local fov=cam:GetFOVAngle()
     local used=0
+    local projected=0
     local occupied={}
     for index,entry in ipairs(candidates) do
         if index>limit then break end
         local origin={X=entry.loc.X,Y=entry.loc.Y,Z=entry.loc.Z+30}
         local bottom=project(camera,rotation,fov,viewport,scale,origin)
         if bottom then
+            projected=projected+1
             local position=placeLabel(bottom,viewport.X/scale,viewport.Y/scale,occupied)
             if position then
                 used=used+1
                 local item=marker(used)
-                item.beam:SetVisibility(HIDDEN)
-                item.label.Slot:SetPosition(position)
-                item.label:SetColorAndOpacity({SpecifiedColor=entry.target.category.color,ColorUseRule=0})
-                local value=entry.target.category.label .. " · " .. math.floor(entry.dist/100) .. " м"
+                if not item.px or math.abs(item.px-position.X)>0.5 or math.abs(item.py-position.Y)>0.5 then
+                    item.label.Slot:SetPosition(position)
+                    item.px,item.py=position.X,position.Y
+                end
+                local category=entry.target.category
+                if item.category~=category.id then
+                    item.label:SetColorAndOpacity({SpecifiedColor=category.color,ColorUseRule=0})
+                    item.category=category.id
+                end
+                local value=category.label .. " - " .. math.floor(entry.dist/100) .. " m"
                 if item.lastText~=value then item.label:SetText(text(value));item.lastText=value end
-                item.label:SetVisibility(VISIBLE)
+                if not item.shown then item.label:SetVisibility(VISIBLE);item.shown=true end
             end
         end
     end
+    if used>shownMarkers then shownMarkers=used end
+    hideMarkers(used+1)
+    shownMarkers=used
     diagnostics.drawn=used
+    diagnostics.projection={vx=viewport.X,vy=viewport.Y,scale=scale,fov=fov,projected=projected}
 end
 local actions={}
 local function run(fn) actions[#actions+1]=fn end
@@ -225,6 +271,7 @@ local function change()
         for i,value in ipairs(values) do if value==radius then nextValue=values[i%#values+1] end end
         radius=nextValue
     else limit=limit==8 and 16 or limit==16 and 24 or 8 end
+    candidatesDirty=true
     save(); scan(); menu()
     if SupraSearchRefreshMap then SupraSearchRefreshMap() end
 end
@@ -240,7 +287,10 @@ end)
 RegisterKeyBind(0x25,{ModifierKey.ALT},function()
     if menuOpen then run(function() tab=tab=="search" and "general" or "search";menu() end) end
 end)
-RegisterKeyBind(Key.B,{ModifierKey.ALT},function() run(function() beamsOn=not beamsOn; save(); scan(); update() end) end)
+RegisterKeyBind(Key.B,{ModifierKey.ALT},function() run(function()
+    beamsOn=not beamsOn; save(); scan(); update()
+    SupraNotify(beamsOn and "3D beacons ON" or "3D beacons OFF",1.5)
+end) end)
 RegisterKeyBind(0x26,{ModifierKey.ALT},function() if menuOpen and tab=="search" then run(function() selection=(selection-2)%(#rules.categories+3)+1; menu() end) end end)
 RegisterKeyBind(0x28,{ModifierKey.ALT},function() if menuOpen and tab=="search" then run(function() selection=selection%(#rules.categories+3)+1; menu() end) end end)
 RegisterKeyBind(0x27,{ModifierKey.ALT},function() if menuOpen and tab=="search" then run(change) end end)
@@ -259,6 +309,12 @@ RegisterConsoleCommandHandler("supra_search",function(_,params)
     end)
     return true
 end)
+function SupraSearchState()
+    return {menuOpen=menuOpen, beamsOn=beamsOn, tab=tab, targets=#targets, errors=errors,
+        widget=valid(widget) and widget:IsInViewport() and widget:GetVisibility()==VISIBLE,
+        candidates=diagnostics.candidates, drawn=diagnostics.drawn, beacons=worldBeacons.count and worldBeacons.count() or nil,
+        scanMs=diagnostics.scanMs, projection=diagnostics.projection}
+end
 local lastUpdate=0
 function SupraSearchTick()
     local now=os.clock()
@@ -278,4 +334,5 @@ function SupraSearchTick()
         if valid(widget) then widget:SetVisibility(HIDDEN) end
     end
 end
-print("SupraSearch ready: Alt+H help and search, Alt+B beams")
+SupraOnTick("search",SupraSearchTick)
+print("SupraSearch ready: Alt+H help and search, Alt+B beacons")

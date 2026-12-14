@@ -22,20 +22,14 @@ end
 
 ]]
 
-local helpText = [[SupraTools 1.0.3 by Joric
-F for Fast Travel
-Alt+E for Remote Control
-MMB for Debug Camera
-LMB to Teleport
-Alt+P to Pickup All
-Alt+I to Equip All
-Alt+F to Fill Suit
-Alt+Z/X/C/V to Edit
-Alt+M to Toggle Minimap
-Alt+O to Toggle Stats
-Alt+H for Help + Search
-Alt+B to Toggle Beams
-Alt+K to Toggle Protection]]
+local searchRules = require("SearchRules")
+
+local helpText = [[SupraTools (Alt+H opens the full menu)
+F on map: fast travel     Middle mouse: free camera     Alt+N: fly
+Alt+E: use object     Alt+G: grab     Alt+P: collect all
+Alt+I: skip cutscene     Alt+F: refill suit
+Alt+M: minimap     Alt+O: stats     Alt+B: beacons
+Alt+K: protection     Alt+U: early-access walls]]
 
 useStats = false
 
@@ -106,7 +100,7 @@ local function createTextWidget()
     end
 
     local gi = UEHelpers.GetGameInstance()
-    widget = StaticConstructObject(StaticFindObject("/Script/UMG.UserWidget"), gi, FName("StatsWidget"))
+    local widget = StaticConstructObject(StaticFindObject("/Script/UMG.UserWidget"), gi, FName("StatsWidget"))
     widget.WidgetTree = StaticConstructObject(StaticFindObject("/Script/UMG.WidgetTree"), widget, FName("StatsSimpleTree"))
 
     local canvas = StaticConstructObject(StaticFindObject("/Script/UMG.CanvasPanel"), widget.WidgetTree, FName("StatsCanvas"))
@@ -160,61 +154,47 @@ function distance(p1, p2)
 end
 
 local function getStats()
-    local total = 0
-    local found = 0
-
-    local minDist = 1000000
-
     local pc = getCameraController()
-    if not pc or not pc:IsValid() then return end
+    if not pc or not pc:IsValid() or not pc.PlayerCameraManager:IsValid() then return "Player not ready" end
+    local native = pc.PlayerCameraManager:GetCameraLocation()
+    local ploc = {X = native.X, Y = native.Y, Z = native.Z}
 
-    local ploc = pc.PlayerCameraManager:GetCameraLocation()
-
-    local entries = {"SecretVolume_C", "SecretFound_C"};
-
-    -- print("--- updating stats ---")
-
-    for _, entry in ipairs(entries) do
-
-        for _, actor in ipairs(FindAllOf(entry) or {}) do
-            if actor:IsValid() then
-                total = total + 1
-
-                -- local name = actor:GetFName():ToString()
-                -- print(actor.StartClosed, name)
-
-                if actor.bFound==true or actor.StartClosed==true then
-                    found = found + 1
-                else
-
-                    -- not found, check coordinates
-                    local loc = actor:K2_GetActorLocation()
-                    local dist = distance(ploc, loc)
-                    if dist<minDist then
-                        minDist = dist
-                    end
-                end
-
-            end
+    -- Everything below comes from the shared incremental scanner: no actor is
+    -- touched here, so refreshing the panel every second costs nothing.
+    searchRules.demand()
+    local targets, finishedAt = searchRules.targets()
+    if not finishedAt then return "Scanning..." end
+    local secrets = searchRules.totals().SecretVolume_C or {total = 0, collected = 0}
+    local lines = {string.format("Secrets found: %d of %d", secrets.collected, secrets.total)}
+    local nearest = {}
+    for _, target in ipairs(targets) do
+        local id = target.category.id
+        local entry = nearest[id] or {count = 0, dist = math.huge}
+        entry.count = entry.count + 1
+        entry.dist = math.min(entry.dist, distance(ploc, target.loc))
+        nearest[id] = entry
+    end
+    for _, category in ipairs(searchRules.categories) do
+        local entry = nearest[category.id]
+        if entry then
+            lines[#lines + 1] = string.format("%s left: %d   nearest %.0f m", category.label, entry.count, entry.dist / 100)
+        else
+            lines[#lines + 1] = string.format("%s left: 0", category.label)
         end
     end
-
-    if total==found then
-        minDist = 0
-    end
-
-    local res = string.format("Secrets found: %d of %d\nClosest: %.1f m", found, total, minDist/1000)
-
-    -- print(res)
-
-
-    return(res)
+    lines[#lines + 1] = "(loaded area only)"
+    return table.concat(lines, "\n")
 end
 
 local function toggleStats()
+    if not statsWidget or not statsWidget:IsValid() then createTextWidget() end
+    useStats = true
     setText(getStats())
     toggleWidget()
-    useStats = true
+end
+
+function SupraStatsState()
+    return {exists = statsWidget ~= nil and statsWidget:IsValid(), visible = getVisibility() == true, stats = useStats}
 end
 
 local function updateWidget()

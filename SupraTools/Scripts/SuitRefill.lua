@@ -14,10 +14,13 @@ local function suitRefill(color)
             -- see enums: 1 is water, 2 is paint, 3 is oil
             -- ESupraColors:Whilte is 16
             local pc = UEHelpers.GetPlayerController()
-            obj:Liquid(pc, 2, 16, 0.0) -- paint, white. does not work. maybe use real paint volume as instigator?
+            pcall(function() obj:Liquid(pc, 2, 16, 0.0) end) -- paint, white. does not work. maybe use real paint volume as instigator?
         end
 
         obj:SetCurrentFill(9.0)
+        SupraNotify("Suit refilled", 1.2)
+    else
+        SupraNotify("No sponge suit equipped", 1.5)
     end
     return true
 end

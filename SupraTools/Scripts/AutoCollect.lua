@@ -12,19 +12,21 @@ local ACTIONS = {
     { name = "PresentBox_Lootpools_C", call = function(actor, ctx) actor:SetIsOpen(true, false, true, true) end },
 }
 
-local function runAllActions(actor, ctx)
+local function runAllActions(ctx)
+    local total = 0
     for _, action in ipairs(ACTIONS) do
         local counter = 0
         for _, actor in ipairs(FindAllOf(action.name) or {}) do
-            if actor:IsValid() then
-                if action.call then
-                    action.call(actor, ctx)
-                    counter = counter + 1
-                end
+            if actor:IsValid() and action.call then
+                -- one broken actor must not stop the rest of the collection
+                local ok, err = pcall(action.call, actor, ctx)
+                if ok then counter = counter + 1 else print("collect failed", action.name, tostring(err)) end
             end
         end
         print("--- Collected ---", counter, action.name)
+        total = total + counter
     end
+    SupraNotify(string.format("Auto-collect: %d objects processed", total))
 end
 
 local function autoCollect()
@@ -34,7 +36,8 @@ local function autoCollect()
     end
     ExecuteWithDelay(250, function()
         ExecuteInGameThread(function()
-            runAllActions(actor, { pc = pc })
+            if not pc:IsValid() or not pc.Pawn:IsValid() then return end
+            runAllActions({ pc = pc })
         end)
     end)
 end

@@ -58,9 +58,17 @@ install()
 RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
     ExecuteInGameThread(install)
 end)
+function SupraProtectionEnabled() return installed and enabled end
+function SupraProtectionState() return {installed=installed, enabled=enabled, blocked=blocked} end
+
 RegisterKeyBind(Key.K, {ModifierKey.ALT}, function()
+    install()
     enabled = not enabled
-    print("Protection", installed and (enabled and "ON" or "OFF") or "UNAVAILABLE")
+    if installed then
+        SupraNotify(enabled and "Damage protection ON" or "Damage protection OFF", 1.5)
+    else
+        SupraNotify("Damage protection unavailable in this area", 1.5)
+    end
 end)
 RegisterConsoleCommandHandler("supra_status", function()
     ExecuteInGameThread(status)

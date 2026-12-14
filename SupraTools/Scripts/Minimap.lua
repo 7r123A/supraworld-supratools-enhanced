@@ -27,6 +27,7 @@ local mapWidget = FindObject("UserWidget", "MinimapWidget")
 local playerImage = FindObject("Image", "playerDot")
 local bgLayer = FindObject("CanvasPanel", "DotLayer")
 local cachedPoints = {}
+local markPointsDirty = function() end -- replaced below, once the point cache exists
 
 local transparent = FLinearColor(0.5, 0.5, 0.5, 0.5)
 local green = FLinearColor(0, 1, 0, 1)
@@ -70,7 +71,10 @@ local function setFound(hook, name, found)
     if found and name and hook:sub(1,1) == '/' then searchRules.mark(name) end
     local point = name and cachedPoints and cachedPoints[name]
     if point then
-        point.found = found
+        if point.found ~= found then
+            point.found = found
+            markPointsDirty()
+        end
         if found then
             -- print("setFound", found, name:match(".*%.(.*)$"), "via", hook:match(".*%.(.*)$"))
             -- local image = FindObject("Image", name .. ".Dot")
@@ -99,27 +103,24 @@ local function updateCachedPoints()
                 local name = actor:GetFullName()
                 if solverPageTypes[type] then seenPages[name] = true end
 
-                local found = (actor.bFound == true) -- SecretVolume_C (supraworld)
-                    or (actor.StartClosed == true)   -- SecretFound_C (supraland)
-                    or (actor.bItemIsTaken == true)
-                    or (actor.bPickedUp == true)
-                    or (actor.IsOpen == true)
-                    or (actor.bHidden == true) -- some coins in Floortown are hidden
-                    or (actor['Pickup has been collected'] == true)
+                -- bFound / bItemIsTaken / bPickedUp / IsOpen / bHidden / 'Pickup has been collected'
+                -- are checked by SearchRules with a per-class cache of which flags exist.
+                local found = searchRules.isCollected(actor, type, name)
+                    or (type == "SecretFound_C" and actor.StartClosed == true) -- supraland
 
                 if type == "Coin_C" or type == "PhysicalCoin_C" or type == "CoinBig_C" or type == "CoinRed_C" then
                     local coin = actor.Coin
                     if coin and (not coin:IsValid() or not coin:IsVisible()) then found = true end
                 end
 
-                found = found or searchRules.isCollected(actor)
-                    or (type == 'SecretVolume_C' and searchRules.isEggSecret(actor))
+                found = found or (type == 'SecretVolume_C' and searchRules.isEggSecret(actor))
                 if found then
                     setFound('updateCachedPoints', name, true)
                 end
 
                 cachedPoints[name] = cachedPoints[name] or {}
-                cachedPoints[name].loc = actor:K2_GetActorLocation() -- cannot cache, coordinates may caught up later
+                local l = actor:K2_GetActorLocation() -- cannot cache, coordinates may caught up later
+                cachedPoints[name].loc = { X = l.X, Y = l.Y, Z = l.Z } -- plain table: no native access per frame
                 cachedPoints[name].found = found
                 cachedPoints[name].type = type
                 
@@ -143,9 +144,10 @@ local function updateCachedPoints()
         end
     end
     print(string.format("Total cached points: %d", total))
+    markPointsDirty()
 
-    -- this is really expensive for some reason (linear search across 1000+ dots?)
-    playerImage = FindObject("Image", "playerDot")
+    -- (playerImage is kept by createMinimap; the old FindObject("playerDot") here was a
+    -- slow linear search that could also pick a dot from a previous level's minimap)
 end
 
 local function setAlignment(slot, alignment)
@@ -166,7 +168,11 @@ local function setAlignment(slot, alignment)
     slot:SetPosition({ X = a.pos[1], Y = a.pos[2] })
 end
 
+local usedDotNames = {}
 addPoint = function(layer, loc, color, size, name)
+    local uses = (usedDotNames[name] or 0) + 1
+    usedDotNames[name] = uses
+    if uses > 1 then name = name .. "_" .. uses end
     local image = StaticConstructObject(StaticFindObject("/Script/UMG.Image"), layer, FName(name))
     local slot = layer:AddChildToCanvas(image)
     image:SetColorAndOpacity(color)
@@ -315,46 +321,90 @@ local function createMinimap()
     bgLayer = dotLayer
 end
 
+-- Dots only need work when the player moves (edge clamping) or something
+-- changes (pickup, filter toggle). Rotation is a single transform on the layer.
+local pointsDirty = true
+local lastPointsLoc
+markPointsDirty = function() pointsDirty = true end
+
+local EDGE_DOTS = 48 -- out-of-range collectibles shown on the minimap rim (nearest first)
+
+local function setPoint(point, image, vis, x, y)
+    local ok = pcall(function()
+        if point.vis ~= vis then
+            image:SetVisibility(vis)
+            point.vis = vis
+        end
+        if vis == VISIBLE and (not point.px or math.abs(point.px - x) > 1 or math.abs(point.py - y) > 1) then
+            point.slot:SetPosition({ X = x, Y = y })
+            point.px, point.py = x, y
+        end
+    end)
+    if not ok then
+        -- dot was garbage collected: forget it, refreshPages/updateCachedPoints re-create it
+        point.image, point.cachedImage, point.slot = nil, nil, nil
+    end
+end
+
 local function updatePoints(loc)
-    for name, point in pairs(cachedPoints) do
-        local image = cachedPoints[name].image
+    local radius
+    if useSpherify and loc then
+        local w = widgetSize.X / scaling
+        local h = widgetSize.Y / scaling
+        radius = math.min(w, h) / 2 - dotSize / 2
+    end
 
-        if image and image:IsValid() and image.Slot and image.Slot:IsValid() then
-            image:SetVisibility(searchRules.showOnMap(point.type) and not point.found and VISIBLE or HIDDEN)
-            local x, y = point.loc.X, point.loc.Y
+    local edge = {}
+    for _, point in pairs(cachedPoints) do
+        local image = point.image
+        if point.cachedImage ~= image then
+            point.cachedImage, point.vis, point.px, point.py, point.slot = image, nil, nil, nil, nil
+            if image and image:IsValid() then
+                local slot = image.Slot
+                if slot and slot:IsValid() then point.slot = slot end
+            end
+        end
 
-            if useSpherify and loc then
-                local cx, cy = loc.X, loc.Y
-
-                local w = widgetSize.X / scaling
-                local h = widgetSize.Y / scaling
-
-                local relX, relY = x - cx, y - cy
-                local dist = math.sqrt(relX * relX + relY * relY)
-                local radius = math.min(w, h) / 2 - dotSize / 2
-
-                if dist > radius then
-                    local scale = radius / dist
-                    relX = relX * scale
-                    relY = relY * scale
-                    x = cx + relX
-                    y = cy + relY
+        if point.slot then
+            if not (searchRules.showOnMap(point.type) and not point.found) then
+                setPoint(point, image, HIDDEN)
+            else
+                local x, y = point.loc.X, point.loc.Y
+                local relX, relY, dist
+                if radius then
+                    relX, relY = x - loc.X, y - loc.Y
+                    dist = math.sqrt(relX * relX + relY * relY)
+                end
+                if radius and dist > radius then
+                    edge[#edge + 1] = { point = point, image = image, dist = dist, relX = relX, relY = relY }
+                else
+                    setPoint(point, image, VISIBLE, x, y)
                 end
             end
+        end
+    end
 
-            image.Slot:SetPosition({ X = x, Y = y })
+    if #edge > 0 then
+        table.sort(edge, function(a, b) return a.dist < b.dist end)
+        for i, e in ipairs(edge) do
+            if i <= EDGE_DOTS then
+                local s = radius / e.dist
+                setPoint(e.point, e.image, VISIBLE, loc.X + e.relX * s, loc.Y + e.relY * s)
+            else
+                setPoint(e.point, e.image, HIDDEN)
+            end
         end
     end
 end
 
 local refreshPages
-local function updateMinimap(hook, name, param)
-    if SupraSearchTick then SupraSearchTick() end
+local function updateMinimap()
     if refreshPages then refreshPages() end
     if not mapWidget or not mapWidget:IsValid() or mapWidget:GetVisibility() == HIDDEN then return end
 
     if not bgLayer or not bgLayer:IsValid() then
         bgLayer = FindObject("CanvasPanel", "DotLayer")
+        if not bgLayer or not bgLayer:IsValid() then return end
     end
 
     local pc = getCameraController and getCameraController() or UEHelpers.GetPlayerController()
@@ -362,7 +412,8 @@ local function updateMinimap(hook, name, param)
     if pc and pc:IsValid() then
         local cam = pc.PlayerCameraManager
         if cam and cam:IsValid() then
-            local loc = cam:GetCameraLocation()
+            local nativeLoc = cam:GetCameraLocation()
+            local loc = { X = nativeLoc.X, Y = nativeLoc.Y, Z = nativeLoc.Z }
             local rot = cam:GetCameraRotation()
 
             local size = mapSize.X
@@ -388,8 +439,12 @@ local function updateMinimap(hook, name, param)
                 Angle = angle
             })
 
-            if useSpherify then
-                updatePoints(loc)
+            local moved = not lastPointsLoc
+                or (loc.X - lastPointsLoc.X) ^ 2 + (loc.Y - lastPointsLoc.Y) ^ 2 > 50 * 50
+            if pointsDirty or (useSpherify and moved) then
+                updatePoints(useSpherify and loc or nil)
+                lastPointsLoc = loc
+                pointsDirty = false
             end
 
             if playerImage and playerImage:IsValid() then
@@ -408,43 +463,53 @@ end
 
 
 function SupraSearchRefreshMap()
+    markPointsDirty()
     if not mapWidget or not mapWidget:IsValid() then return end
     updateCachedPoints()
     updateMinimap()
 end
 
-local lastPageRefresh=0
-refreshPages=function()
-        if os.clock()-lastPageRefresh<2 then return end
-        lastPageRefresh=os.clock()
-        if not mapWidget or not mapWidget:IsValid() or mapWidget:GetVisibility() == HIDDEN then return end
-        searchRules.refreshEggLocations()
-        local seen = {}
-          local refreshedTypes={Pickup_SolversGuidePage_C=true,Pickup_SolversGuidePage_Combined_C=true,ChocolateEgg_C=true,ShopEgg_C=true,SecretVolume_C=true}
-          for class in pairs(refreshedTypes) do
-            for _, actor in ipairs(FindAllOf(class) or {}) do
-                if actor:IsValid() then
-                    local name = actor:GetFullName()
-                    seen[name] = true
-                    local point = cachedPoints[name] or {type=class}
-                    cachedPoints[name] = point
-                    point.loc = actor:K2_GetActorLocation()
-                    point.found = searchRules.isCollected(actor)
-                        or (class == 'SecretVolume_C' and searchRules.isEggSecret(actor))
-                    if point.found then
-                        setFound('page collected', name, true)
-                    elseif (not point.image or not point.image:IsValid()) and bgLayer and bgLayer:IsValid() then
-                        point.image = addPoint(bgLayer, point.loc, pointTypes[class][1], dotSize * 1.8, name .. '.Dot')
-                    end
-                end
-            end
+-- Keep pages, eggs and secrets current while the minimap is open, using the
+-- shared incremental scanner (SearchRules) instead of a second scan here.
+local refreshedSet = {
+    Pickup_SolversGuidePage_C = true, Pickup_SolversGuidePage_Combined_C = true,
+    ChocolateEgg_C = true, ShopEgg_C = true, SecretVolume_C = true,
+}
+local lastTargetsStamp
+refreshPages = function()
+    if not mapWidget or not mapWidget:IsValid() or mapWidget:GetVisibility() == HIDDEN then return end
+    searchRules.demand()
+    local targets, stamp = searchRules.targets()
+    if not stamp or stamp == lastTargetsStamp then return end
+    lastTargetsStamp = stamp
+
+    local live = {}
+    for _, target in ipairs(targets) do
+        if refreshedSet[target.class] then live[target.name] = target end
+    end
+    -- collected (or streamed out) since the previous scan: drop the dot
+    for name, point in pairs(cachedPoints) do
+        if refreshedSet[point.type] and not live[name] and not point.found then
+            setFound('scan', name, true)
         end
-        for name, point in pairs(cachedPoints) do
-              if refreshedTypes[point.type] and not seen[name] then
-                if point.image and point.image:IsValid() then point.image:RemoveFromParent() end
-                cachedPoints[name] = nil
-            end
+    end
+    -- new, streamed in, or no longer collected: make sure it has a dot
+    for name, target in pairs(live) do
+        local point = cachedPoints[name]
+        if not point then
+            point = { type = target.class }
+            cachedPoints[name] = point
         end
+        point.loc = target.loc
+        if point.found then
+            point.found = false
+            markPointsDirty()
+        end
+        if not point.image and bgLayer and bgLayer:IsValid() then
+            point.image = addPoint(bgLayer, point.loc, pointTypes[target.class][1], dotSize * 1.8, name .. '.Dot')
+            markPointsDirty()
+        end
+    end
 end
 
 local function toggleMinimap()
@@ -457,7 +522,9 @@ local function toggleMinimap()
     defaultVisibility = visible and VISIBLE or HIDDEN
 
     mapWidget:SetVisibility(visible and VISIBLE or HIDDEN)
+    SupraNotify(visible and "Minimap ON" or "Minimap OFF", 1.5)
     if visible then
+        markPointsDirty()
         ExecuteInGameThread(function()
             updateCachedPoints()
             updateMinimap()
@@ -480,8 +547,7 @@ local function registerHooks()
         { hook = "/Supraworld/Levelobjects/PickupSpawner.PickupSpawner_C:OnSpawnedItemPickedUp",              call = setFound }, -- works for hay
         { hook = "/Supraworld/Levelobjects/RespawnablePickupSpawner.RespawnablePickupSpawner_C:SetPickedUp",  call = setFound },
         { hook = "/Supraworld/Systems/Shop/ShopItemSpawner.ShopItemSpawner_C:SetItemIsTaken",                 call = setFound },
-        -- this is very CPU intensive but the only I found. Needs checking if UseAndCarry works at start
-        { hook = '/Supraworld/Abilities/Interact/Ability_UseAndCarry.Ability_UseAndCarry_C:BndEvt__Ability_UseAndCarry_Tick_PostPhysics_K2Node_ComponentBoundEvent_0_OnTick__DelegateSignature', call = updateMinimap },
+        -- (per-frame updates now come from SupraOnTick instead of hooking a gameplay ability's tick)
 
         -- supraland
         { hook = "/Game/Blueprints/Levelobjects/SecretFound.SecretFound_C:Activate" }, -- Supraland
@@ -496,12 +562,11 @@ local function registerHooks()
         { hook = "/Game/Blueprints/Levelobjects/Bones.Bones_C:Timeline_0__FinishedFunc" }, -- Crash DLC
         { hook = "/Game/Blueprints/Levelobjects/DestroyablePots.DestroyablePots_C:ReceiveAnyDamage" },
 
-        { hook = '/Game/FirstPersonBP/Blueprints/HintText.HintText_C:Tick', call = updateMinimap }, -- works in supraland and/or siu pretty reliably (not in supraworld)
 
     }
 
     for _, hook in ipairs(hooks) do
-        ok, err = pcall(function()
+        local ok, err = pcall(function()
             local p = hookInfo[hook.hook]
             if p then
                 UnregisterHook(hook.hook, p.preId, p.postId)
@@ -589,6 +654,7 @@ local function updateMinimapWidget()
     setAlignment(obj.Slot, widgetAlignment)
     updateTiles()
     updatePoints()
+    markPointsDirty()
 end
 
 local function cycleMinimapPosition()
@@ -655,3 +721,12 @@ RegisterConsoleCommandHandler("minimap", function(FullCommand, Parameters, Ar)
     return true
 end)
 
+SupraOnTick("minimap", updateMinimap)
+
+function SupraMinimapState()
+    return {
+        exists = mapWidget ~= nil and mapWidget:IsValid(),
+        visible = mapWidget ~= nil and mapWidget:IsValid() and mapWidget:GetVisibility() ~= HIDDEN,
+        hooks = (function() local n = 0 for _ in pairs(hookInfo) do n = n + 1 end return n end)(),
+    }
+end

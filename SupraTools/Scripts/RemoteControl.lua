@@ -37,24 +37,24 @@ end
 
 local function remoteControl()
     local hitObject = getCameraHitObject()
-    if not hitObject or not hitObject:IsValid() then return end
+    if not hitObject or not hitObject:IsValid() then
+        SupraNotify("Nothing to use", 1.2)
+        return
+    end
 
     print("--- hitObject ---", hitObject:GetFullName())
 
     ExecuteWithDelay(250, function()
         ExecuteInGameThread(function()
             local pc = UEHelpers.GetPlayerController()
-            if not runFirstAvailableAction(hitObject, { pc = pc }) then
-                local actor = hitObject:GetOuter()
-                if not actor or not actor:IsValid() then return end
-                print("hitObject outer", actor:GetFullName())
-                if not runFirstAvailableAction(actor, { pc = pc }) then
-                    -- out of actions
-                end
-            end
+            if not hitObject:IsValid() or not pc:IsValid() then return end
+            if runFirstAvailableAction(hitObject, { pc = pc }) then return end
+            local actor = hitObject:GetOuter()
+            if actor and actor:IsValid() and runFirstAvailableAction(actor, { pc = pc }) then return end
+            SupraNotify("Nothing usable here", 1.5)
         end)
     end)
 end
 
 RegisterKeyBind(Key.E, {ModifierKey.ALT}, remoteControl)
-RegisterKeyBind(Key.RIGHT_MOUSE_BUTTON, {ModifierKey.CONTROL}, remoteControl)
+-- Ctrl+Right mouse was removed: Ctrl is crouch, and this action can also buy shop items.

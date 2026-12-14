@@ -377,7 +377,7 @@ end
 local function undoLastAction(skipSave)
 
     if #actions == 0 then
-        print("No more actions to undo.")
+        if not skipSave then SupraNotify("Nothing to undo", 1.5) end
         return
     end
 
@@ -412,6 +412,7 @@ local function undoLastAction(skipSave)
 
     if not skipSave then
         saveActions()
+        SupraNotify("Undone", 1.2)
     end
 end
 
@@ -428,7 +429,7 @@ local function copyObject()
     local outer = selectedObject:GetOuter()
     print("Outer", outer:GetFullName())
 
-    local cameraYaw = getCameraController().PlayerCameraManager:GetCameraRotation().Yaw
+    SupraNotify("Copied: " .. tostring(getName(selectedObject:GetClass())), 1.5)
     return selectedObject
 end
 
@@ -461,6 +462,7 @@ local function pasteObject()
     applyAction(act)
     table.insert(actions, act)
     saveActions()
+    SupraNotify("Pasted (Alt+Z to undo)", 1.5)
 end
 
 local function cutObject()
@@ -481,6 +483,7 @@ local function cutObject()
 
     table.insert(actions, act)
     saveActions()
+    SupraNotify("Object removed (Alt+Z to undo)", 1.5)
 end
 
 local function rotateObject()
@@ -556,10 +559,9 @@ end
 
 local function reloadThings()
     print("Reloading things.")
-    for _, act in ipairs(actions) do
+    while #actions > 0 do
         undoLastAction(true)
     end
-    undoLastAction(true)
     loadSaves()
 end
 
@@ -595,10 +597,8 @@ end)
 
 -- RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, {ModifierKey.CONTROL}, spawnThings) -- interferes with crouch
 
-RegisterKeyBind(Key.C, {ModifierKey.CONTROL}, copyObject)
-RegisterKeyBind(Key.V, {ModifierKey.CONTROL}, pasteObject)
-RegisterKeyBind(Key.X, {ModifierKey.CONTROL}, cutObject)
-RegisterKeyBind(Key.Z, {ModifierKey.CONTROL}, undoLastAction)
+-- Ctrl+C/V/X/Z and Alt+mouse binds were removed: Ctrl is crouch and Alt+click is
+-- easy to hit by accident, and every edit is saved and replayed on each load.
 
 RegisterKeyBind(Key.C, {ModifierKey.ALT}, copyObject)
 RegisterKeyBind(Key.V, {ModifierKey.ALT}, pasteObject)
@@ -607,8 +607,6 @@ RegisterKeyBind(Key.Z, {ModifierKey.ALT}, undoLastAction)
 
 RegisterKeyBind(Key.R, {ModifierKey.ALT, ModifierKey.CONTROL}, rotateObject) -- Alt+R interferes with screen capture
 
-RegisterKeyBind(Key.RIGHT_MOUSE_BUTTON, {ModifierKey.ALT}, copyObject)
-RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, {ModifierKey.ALT}, pasteObject)
 
 RegisterKeyBind(Key.R, {ModifierKey.SHIFT}, reloadThings)
 

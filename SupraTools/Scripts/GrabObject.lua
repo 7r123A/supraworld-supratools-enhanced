@@ -36,17 +36,18 @@ local function grabObject()
 
     local cam = pc.PlayerCameraManager
     local hitObject = getHitObject(pc.Pawn, cam:GetCameraLocation(), cam:GetCameraRotation())
-    if not hitObject or not hitObject:IsValid() then return end
+    if not hitObject or not hitObject:IsValid() then
+        SupraNotify("Nothing to grab", 1.2)
+        return
+    end
 
     ExecuteWithDelay(250, function()
         ExecuteInGameThread(function()
-            if not tryGrabbingObject(hitObject, { pc = pc }) then
-                local actor = hitObject:GetOuter()
-                if not actor or not actor:IsValid() then return end
-                if not tryGrabbingObject(actor, { pc = pc }) then
-                    -- could not grab object
-                end
-            end
+            if not hitObject:IsValid() or not pc:IsValid() then return end
+            if tryGrabbingObject(hitObject, { pc = pc }) then return end
+            local actor = hitObject:GetOuter()
+            if actor and actor:IsValid() and tryGrabbingObject(actor, { pc = pc }) then return end
+            SupraNotify("This object can't be moved", 1.5)
         end)
     end)
 end

@@ -1,100 +1,90 @@
--- Disclaimer: teleporting to 0,0,0 is not related to unblocking EA volumes
--- Since 9016 the in-game "protection" triggers on vanilla UE4SS with no scripts whatsoever
--- I am just trying to mitigate this anti-UE4SS "protection"
-
+-- Alt+U: remove the early-access blocking volumes and undo the game's
+-- "teleport to 0,0,0" reaction (which, per the original author, can trigger on
+-- vanilla UE4SS since build 9016).
+--
+-- Stability fixes: the original started two new endless LoopAsync loops on
+-- every ClientRestart (they piled up with each level load) and touched actors
+-- from the async thread. Now there is exactly one game-thread loop.
 local UEHelpers = require("UEHelpers")
 local ksl = UEHelpers.GetKismetSystemLibrary()
-local cachedEABlockers = {}
-local unblock = false
 
-local function deleteEA()
-    for _, obj in ipairs(FindAllOf("SupraEABlockingVolume_C") or {}) do
-        if obj:IsValid() then
-            obj:K2_DestroyActor() -- 10596 seems to check this now
-        end
-    end
-end
+local unblock = false
+local cachedEABlockers = {}
+local lastGood
+
+local function valid(obj) return obj ~= nil and obj:IsValid() end
 
 local function cacheEA()
     cachedEABlockers = {}
     for _, obj in ipairs(FindAllOf("SupraEABlockingVolume_C") or {}) do
-        if obj:IsValid() then
-            table.insert(cachedEABlockers, obj)
-        end
+        if valid(obj) then cachedEABlockers[#cachedEABlockers + 1] = obj end
+    end
+end
+
+local function clearTimer(obj, name)
+    local ok, handle = pcall(function() return obj[name] end)
+    if ok and handle and handle.IsValid and handle:IsValid() then
+        ksl:K2_ClearTimerHandle(obj, { Handle = handle.Handle })
     end
 end
 
 local function unblockEA()
     if not unblock then return end
-
     for _, obj in ipairs(cachedEABlockers) do
-        if obj:IsValid() then
-            obj:SetActorEnableCollision(false)
-            -- obj:K2_DestroyActor() -- this works
-
-            local handle = obj.Timer_StopScriptsTurningOffCollision
-            if handle:IsValid() then
-                ksl:K2_ClearTimerHandle(obj, {Handle = handle.Handle})
-            end
-
-            local handle = obj.Timer_CollisionFallbackHandler -- added in 10596
-            if handle and handle:IsValid() then
-                ksl:K2_ClearTimerHandle(obj, {Handle = handle.Handle})
-            end
-
-            obj:SetActorScale3D({X=0, Y=0, Z=0}) -- ok this is nuclear option for 10596, since destroy stopped working
+        if valid(obj) then
+            pcall(function()
+                obj:SetActorEnableCollision(false)
+                clearTimer(obj, "Timer_StopScriptsTurningOffCollision")
+                clearTimer(obj, "Timer_CollisionFallbackHandler") -- added in 10596
+                obj:SetActorScale3D({X=0, Y=0, Z=0}) -- destroy stopped working in 10596
+            end)
         end
     end
 end
 
-local loc = {X=0,Y=0,Z=0}
-
-local function isZero(vec)
+local function nearOrigin(vec)
     local d = 500
     return math.abs(vec.X) < d and math.abs(vec.Y) < d and math.abs(vec.Z) < d
 end
 
 local function checkPlayer()
-    if not unblock then return end
+    if not unblock or SupraFlyActive then return end
     local pc = UEHelpers.GetPlayerController()
-    local actor = pc.Pawn
-    if not actor:IsValid() then return end
+    if not valid(pc) then return end
+    local pawn = pc.Pawn
+    if not valid(pawn) then return end
 
-    local vec = actor:K2_GetActorLocation()
-
-    if isZero(vec) then
-
-        if not isZero(loc) then
-            print(string.format("-- teleporting player from 0,0,0 back to %.5f %.5f %.5f", loc.X, loc.Y, loc.Z))
-            ExecuteInGameThread(function()
-                actor.RootComponent:K2_SetWorldLocation(loc, false, {}, true)
-            end)
+    local vec = pawn:K2_GetActorLocation()
+    if nearOrigin(vec) then
+        if lastGood and not nearOrigin(lastGood) then
+            print(string.format("teleporting player from 0,0,0 back to %.1f %.1f %.1f", lastGood.X, lastGood.Y, lastGood.Z))
+            pawn.RootComponent:K2_SetWorldLocation(lastGood, false, {}, true)
         end
-
     else
-        loc = vec
-        -- print(string.format("-- updated player, %.5f %.5f %.5f", vec.X, vec.Y, vec.Z))
+        lastGood = { X = vec.X, Y = vec.Y, Z = vec.Z }
     end
-
 end
 
 local function toggleUnblockEA()
-    if not unblock then
-        unblock = true
-        print('EA Unblocked')
+    unblock = not unblock
+    if unblock then
+        cacheEA()
+        unblockEA()
+        SupraNotify(string.format("Early-access walls removed (%d)", #cachedEABlockers))
     else
-        unblock = false
-        print('EA Blocked')
+        SupraNotify("Early-access walls: game default (reload area to restore)")
     end
 end
 
 RegisterKeyBind(Key.U, {ModifierKey.ALT}, toggleUnblockEA)
 
-RegisterHook("/Script/Engine.PlayerController:ClientRestart", function(self)
+RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
+    lastGood = nil -- never teleport back into a position from the previous level
     cacheEA()
     unblockEA()
-    LoopAsync(1000, checkPlayer)
-    LoopAsync(1000, unblockEA) -- still needed for 10596
 end)
 
--- LoopAsync(1000, unblockEA) -- not needed if you K2_ClearTimerHandle on Timer_StopScriptsTurningOffCollision
+LoopAsync(1000, function()
+    checkPlayer()
+    unblockEA()
+end)

@@ -3,6 +3,11 @@ local module={}
 local pool={}
 local worldName
 local function valid(obj) return obj and obj:IsValid() end
+function module.count()
+    local n=0
+    for _,entry in pairs(pool) do if valid(entry.actor) then n=n+1 end end
+    return n
+end
 function module.clear()
     for _,entry in pairs(pool) do
         if valid(entry.actor) then entry.actor:K2_DestroyActor() end
