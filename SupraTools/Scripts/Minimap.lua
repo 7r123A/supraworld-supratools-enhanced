@@ -39,12 +39,15 @@ local brown = FLinearColor(0.647, 0.165, 0.165, 1)
 local solverPageColor = FLinearColor(0, 1, 1, 1)
 local solverCombinedColor = FLinearColor(0.85, 0.3, 1, 1)
 local solverPageTypes = {
+    Pickup_Card_C = true, -- also enlarge and remove vanished card markers
     Pickup_SolversGuidePage_C = true,
     Pickup_SolversGuidePage_Combined_C = true,
 }
 
 local pointTypes = {
+    Pickup_Card_C = { FLinearColor(1,0.2,0.65,1), nil },
     ChocolateEgg_C = { FLinearColor(0.65,0.15,1,1), transparent },
+    ShopItemChip_C = { red, transparent },
     ShopEgg_C = { FLinearColor(0.65,0.15,1,1), transparent },
     -- supraworld: cyan = Solver Guide Page, purple = combined page.
     Pickup_SolversGuidePage_C = { solverPageColor, nil },
@@ -113,7 +116,9 @@ local function updateCachedPoints()
                     if coin and (not coin:IsValid() or not coin:IsVisible()) then found = true end
                 end
 
-                found = found or (type == 'SecretVolume_C' and searchRules.isEggSecret(actor))
+                found = found
+                    or (type == 'ShopEgg_C' and searchRules.isWrappedEgg(actor))
+                    or (type == 'SecretVolume_C' and searchRules.isEggSecret(actor))
                 if found then
                     setFound('updateCachedPoints', name, true)
                 end
@@ -474,6 +479,7 @@ end
 local refreshedSet = {
     Pickup_SolversGuidePage_C = true, Pickup_SolversGuidePage_Combined_C = true,
     ChocolateEgg_C = true, ShopEgg_C = true, SecretVolume_C = true,
+    Pickup_Card_C = true, ShopItemChip_C = true,
 }
 local lastTargetsStamp
 refreshPages = function()
